@@ -3,21 +3,22 @@
 ROOT := ..
 DSPF_DIR := $(ROOT)/diskperf
 FFBASE_DIR := $(ROOT)/ffbase
-FFOS_DIR := $(ROOT)/ffos
+FFSYS_DIR := $(ROOT)/ffsys
 
-include $(FFBASE_DIR)/test/makeconf
+include $(FFBASE_DIR)/conf.mk
 
 BIN := diskperf
 ifeq "$(OS)" "windows"
 	BIN := diskperf.exe
 endif
 
-CFLAGS := -I$(DSPF_DIR)/src -I$(FFOS_DIR) -I$(FFBASE_DIR) \
-	-DFFBASE_HAVE_FFERR_STR
+CFLAGS := -I$(DSPF_DIR)/src -I$(FFSYS_DIR) -I$(FFBASE_DIR) \
+	-DFFBASE_HAVE_FFERR_STR \
+	-g
 ifeq "$(OPT)" "0"
-	CFLAGS += -g -O0 -DFF_DEBUG
+	CFLAGS += -O0 -DFF_DEBUG
 else
-	CFLAGS += -O3 -s
+	CFLAGS += -O3
 	CFLAGS += -march=native
 endif
 

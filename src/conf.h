@@ -1,80 +1,107 @@
-/* diskperf: configuration
+/** diskperf: configuration
 2022, Simon Zolin */
 
-#include <util/cmdarg-scheme.h>
+#include <ffbase/args.h>
 
 #define R_DONE  100
-#define R_BADVAL  101
 
-static int conf_infile(ffcmdarg_scheme *cs, struct diskperf *conf, char *s)
-{
-	ffmem_free(conf->dev_path);
-	conf->dev_path = ffsz_dup(s);
-	return 0;
-}
-
-static int conf_help()
+static int conf_help(struct conf *c)
 {
 	static const char help[] =
 "diskperf v" DSPF_VER "\n\
 Usage:\n\
- diskperf [OPTIONS] DEV\n\
+ diskperf [OPTIONS] DEVICE\n\
 \n\
 OPTIONS:\n\
- -b, --block=N     Block size (=64k)\n\
- -s, --start=N     Starting offset\n\
- -i, --interval=N  Print statistics interval in msec (=500). 0:disable\n\
- -t, --time=N      Auto-stop after, msec\n\
- -h, --help        Show help\n\
+ block N     Block size (=64k)\n\
+ queue N     Queue length (=1)\n\
+ start N     Starting offset\n\
+ interval N  Interval for printing statistics, msec (=500). 0:disable\n\
+ time N      Auto-stop after, sec\n\
+ row         Output info by rows\n\
+ help        Show help\n\
 ";
 	ffstdout_write(help, FFS_LEN(help));
 	return R_DONE;
 }
 
-static const ffcmdarg_arg dspf_cmd_args[] = {
-	{ 0, "",	FFCMDARG_TSTRZ | FFCMDARG_FNOTEMPTY, (ffsize)conf_infile },
-	{ 'b', "block",	FFCMDARG_TSIZE32, FF_OFF(struct diskperf, block_size) },
-	{ 's', "start",	FFCMDARG_TSIZE64, FF_OFF(struct diskperf, rd_blocks) },
-	{ 'i', "interval",	FFCMDARG_TINT32, FF_OFF(struct diskperf, timer_interval) },
-	{ 't', "time",	FFCMDARG_TINT32, FF_OFF(struct diskperf, timer_stop) },
-	{ 'h', "help",	FFCMDARG_TSWITCH, (ffsize)conf_help },
-	{}
-};
-
-int conf_check(struct diskperf *conf)
+static int conf_infile(struct conf *c, const char *s)
 {
-	if (g->dev_path == NULL) {
-		fflog("Please specify device path");
-		return 1;
-	}
-	g->rd_blocks /= g->block_size;
+	ffmem_free(c->dev_path);
+	c->dev_path = ffsz_dup(s);
 	return 0;
 }
 
-int conf_read(struct diskperf *conf, int argc, const char **argv)
+static int conf_offset(struct conf *c, const char *sz)
 {
-	conf->block_size = 64*1024;
-	conf->timer_interval = 500;
+	ffstr s = FFSTR_INITZ(sz);
+	uint shift = 0;
+	if (s.len >= 2) {
+		shift = size_sfx(s.ptr[s.len - 1]);
+		if (shift)
+			s.len--;
+	}
+	uint64 i;
+	if (!ffstr_to_uint64(&s, &i))
+		return 1;
+	i <<= shift;
+	c->offset = i / c->block_size;
+	return 0;
+}
 
-	if (argc < 2) {
-		conf_help();
+#define _(m)  (void*)(ffsize)FF_OFF(struct conf, m)
+static const struct ffarg dspf_cmd_args[] = {
+	{ "block",		'u',	_(block_size) },
+	{ "help",		'1',	conf_help },
+	{ "interval",	'u',	_(display_interval_msec) },
+	{ "queue",		'u',	_(queue_len) },
+	{ "row",		'1',	_(row) },
+	{ "start",		's',	conf_offset },
+	{ "time",		'u',	_(stop_sec) },
+	{ "\0\1",		's',	conf_infile },
+	{}
+};
+#undef _
+
+static int conf_check(struct conf *c)
+{
+	if (!c->dev_path) {
+		fflog("Please specify device path");
 		return 1;
 	}
 
+	return 0;
+}
+
+int conf_read(struct conf *c, int argc, char **argv)
+{
+	c->block_size = 64*1024;
+	c->queue_len = 1;
+	c->display_interval_msec = 500;
+
+	if (argc < 2) {
+		conf_help(c);
+		return 1;
+	}
+
+	struct ffargs a = {};
 	ffstr errmsg = {};
-	int r = ffcmdarg_parse_object(dspf_cmd_args, conf, argv, argc, 0, &errmsg);
-	if (r < 0) {
-		if (r == -R_DONE)
+	uint flags = FFARGS_O_PARTIAL | FFARGS_O_DUPLICATES | FFARGS_O_SKIP_FIRST;
+	int r = ffargs_process_argv(&a, dspf_cmd_args, c, flags, argv, argc);
+	if (r) {
+		if (r == R_DONE)
 			return -1;
-		else if (r == -R_BADVAL)
-			ffstderr_fmt("command line: bad value\n");
-		else
-			ffstderr_fmt("command line: %S\n", &errmsg);
+		ffstderr_fmt("command line: %s\n", a.error);
 		return -1;
 	}
 
-	if (0 != conf_check(conf))
+	if (conf_check(c))
 		return -1;
 
 	return 0;
+}
+
+void conf_destroy(struct conf *c)
+{
+	ffmem_free(c->dev_path);
 }

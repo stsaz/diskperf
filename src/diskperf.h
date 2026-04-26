@@ -1,9 +1,10 @@
-/* diskperf
+/** diskperf
 2022, Simon Zolin */
 
 #pragma once
-#include <FFOS/base.h>
+#include <ffsys/error.h>
 
-#define DSPF_VER  "0.1"
+#define DSPF_VER  "0.2"
+typedef unsigned char u_char;
 typedef ffuint uint;
 typedef ffuint64 uint64;

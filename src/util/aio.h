@@ -1,3 +1,5 @@
+/** diskperf: Asynchronous file I/O wrapper (Linux)
+2022, Simon Zolin */
 
 /*
 ffaio_init
