@@ -15,19 +15,17 @@ endif
 CFLAGS := -I$(DSPF_DIR)/src -I$(FFSYS_DIR) -I$(FFBASE_DIR) \
 	-DFFBASE_HAVE_FFERR_STR \
 	-g
-ifeq "$(OPT)" "0"
+ifeq "$(DEBUG)" "1"
 	CFLAGS += -O0 -DFF_DEBUG
 else
 	CFLAGS += -O3
 	CFLAGS += -march=native
 endif
 
-# build, install
 default: $(BIN)
-	$(MAKE) -f $(firstword $(MAKEFILE_LIST)) install
+	$(MAKE) -f $(firstword $(MAKEFILE_LIST)) app
 
-# build, install, package
-build-package: default
+release: default
 	$(MAKE) -f $(firstword $(MAKEFILE_LIST)) package
 
 %.o: $(DSPF_DIR)/src/%.c \
@@ -37,13 +35,10 @@ build-package: default
 $(BIN): main.o
 	$(LINK) $+ $(LINKFLAGS) -o $@
 
-test: test-stream.o
-	$(LINK) $+ $(LINKFLAGS) -o $@
-
 
 # copy files to install directory
 INST_DIR := diskperf-0
-install:
+app:
 	$(MKDIR) $(INST_DIR)
 	$(CP) \
 		$(BIN) \

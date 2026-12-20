@@ -26,21 +26,29 @@ static void on_timer(void *param)
 	struct task *t = param;
 	struct diskperf *p = t->param;
 	fftimer_consume(p->tmr);
-	dp_status(p);
+	fftime now = fftime_monotonic();
+	uint nowms = fftime_to_msec(&now);
+	fftimerqueue_process(&p->tq, nowms);
 }
 
-static void on_timer_stop(void *param)
+static void dp_iter(void *param)
 {
-	struct task *t = param;
-	struct diskperf *p = t->param;
-	fftimer_consume(p->tmr2);
+	struct diskperf *p = param;
+	p->iter_offset += p->conf.increment;
+	p->next_block = p->iter_offset / p->conf.block_size;
+}
+
+static void dp_stop(void *param)
+{
+	struct diskperf *p = param;
 	p->fin = 1;
 }
 
 static void task_prepare(struct iotask *t)
 {
-	// fflog("read @%U", g->rd_blocks * g->conf.block_size);
-	t->off = (g->rd_blocks + g->queue_pending) * g->conf.block_size;
+	// fflog("read @%U", g->next_block * g->conf.block_size);
+	t->off = g->next_block * g->conf.block_size;
+	g->next_block++;
 	ffaio_read_prepare(&t->acb, g->efd, t, g->fd, g->buf, g->conf.block_size, t->off);
 	t->tstart = g->now;
 }
@@ -59,8 +67,8 @@ static void task_on_read(void *param, int result)
 	g->session.avg_usec += tm_usec;
 	g->session.min_usec = ffmin(tm_usec, g->session.min_usec);
 
+	g->last_offset = t->off;
 	g->session.nblocks++;
-	g->rd_blocks++;
 
 	if (result != g->conf.block_size) {
 		if (result < 0) {
@@ -151,7 +159,12 @@ static void dp_status(struct diskperf *p)
 
 	dp_stat_merge(&p->total, &p->session);
 
-	struct dp_stat *s = (!p->fin) ? &p->session : &p->total;
+	if (p->fin2) {
+		fflog("%12s  %12s  %12s"
+			, "---", "---", "---");
+	}
+
+	struct dp_stat *s = (!p->fin2) ? &p->session : &p->total;
 	p->stats(p, s);
 
 	ffmem_zero_obj(&p->session);
@@ -162,23 +175,33 @@ static void dp_status(struct diskperf *p)
 
 int dp_prepare(struct diskperf *p)
 {
-	p->rd_blocks = p->conf.offset;
+	p->iter_offset = p->conf.offset * p->conf.block_size;
+	p->next_block = p->conf.offset;
 	p->buf = ffmem_align(p->conf.block_size, 4096);
 	FATAL(FFKQ_NULL == (p->kq = ffkq_create()));
 	FATAL(FFFILE_NULL == (p->fd = fffile_open(p->conf.dev_path, FFFILE_DIRECT | FFFILE_READONLY)));
 
-	if (p->conf.display_interval_msec) {
+	if (p->conf.display_interval_msec
+		|| p->conf.iteration_sec
+		|| p->conf.stop_sec) {
+
+		fftime now = fftime_monotonic();
+		uint nowms = fftime_to_msec(&now);
+		fftimerqueue_init(&p->tq);
+		if (p->conf.display_interval_msec)
+			fftimerqueue_add(&p->tq, &p->tmr_status, nowms, p->conf.display_interval_msec, (fftimerqueue_func)dp_status, p);
+		if (p->conf.iteration_sec)
+			fftimerqueue_add(&p->tq, &p->tmr_iter, nowms, p->conf.iteration_sec * 1000, dp_iter, p);
+		if (p->conf.stop_sec)
+			fftimerqueue_add(&p->tq, &p->tmr_stop, nowms, -(int)p->conf.stop_sec * 1000, dp_stop, p);
+
 		FATAL(FFTIMER_NULL == (p->tmr = fftimer_create(0)));
 		p->ts_tmr.handler = on_timer;
 		p->ts_tmr.param = p;
-		FATAL(fftimer_start(p->tmr, p->kq, &p->ts_tmr, p->conf.display_interval_msec));
-	}
-
-	if (p->conf.stop_sec) {
-		FATAL(FFTIMER_NULL == (p->tmr2 = fftimer_create(0)));
-		p->ts_tmr2.handler = on_timer_stop;
-		p->ts_tmr2.param = p;
-		FATAL(fftimer_start(p->tmr2, p->kq, &p->ts_tmr2, p->conf.stop_sec * 1000));
+		uint i = ffmin(p->conf.display_interval_msec, 1000);
+		if (!i)
+			i = 1000;
+		FATAL(fftimer_start(p->tmr, p->kq, &p->ts_tmr, i));
 	}
 
 	FATAL(ffaio_init(&p->aio, 64));
@@ -195,6 +218,8 @@ void dp_run(struct diskperf *p)
 	p->now = fftime_monotonic();
 	p->total.min_usec = ~0U;
 	p->session.min_usec = ~0U;
+	p->total.min_queue = ~0U;
+	p->session.min_queue = ~0U;
 	p->total.tm_start = p->now;
 	p->session.tm_start = p->now;
 
@@ -223,6 +248,7 @@ void dp_run(struct diskperf *p)
 		t->handler(t);
 	}
 
+	p->fin2 = 1;
 	dp_status(p);
 	ffvec_free(&tasks);
 }

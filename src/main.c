@@ -11,12 +11,13 @@
 #include <ffsys/perf.h>
 #include <ffsys/file.h>
 #include <ffsys/timer.h>
+#include <ffsys/timerqueue.h>
 #include <ffsys/globals.h>
 #include <ffbase/atomic.h>
 #include <sys/eventfd.h>
 
 
-#define DEBUG(fmt, ...)  fflog(fmt, ##__VA_ARGS__)
+#define DEBUG(fmt, ...)  if (g->conf.debug) fflog(fmt, ##__VA_ARGS__)
 
 #define FATAL(expr)  echo_die(expr, __LINE__)
 
@@ -60,10 +61,13 @@ struct conf {
 	uint block_size;
 	uint queue_len;
 	uint64 offset;
+	uint64 increment;
 	const char *offset_str;
 	uint display_interval_msec;
 	uint stop_sec;
-	u_char row;
+	uint iteration_sec;
+	u_char verbose;
+	u_char debug;
 };
 
 struct diskperf {
@@ -75,17 +79,18 @@ struct diskperf {
 	fffd efd;
 	struct task ts_efd;
 	ffkq kq;
-	fftimer tmr;
-	struct task ts_tmr;
-	fftimer tmr2;
-	struct task ts_tmr2;
 	fftime now;
 	ffvec qcb; // struct iocb*[]
 	fffd fd;
-	uint fin;
+	uint fin, fin2;
 	uint queue_pending;
 
-	uint64 rd_blocks;
+	fftimer tmr;
+	struct task ts_tmr;
+	fftimerqueue tq;
+	fftimerqueue_node tmr_status, tmr_iter, tmr_stop;
+
+	uint64 iter_offset, next_block, last_offset;
 	struct dp_stat session;
 	struct dp_stat total;
 	uint max_events;
@@ -102,9 +107,8 @@ static void stats_print_row(struct diskperf *p, const struct dp_stat *s)
 	fftime_sub(&sess_elapsed, &s->tm_start);
 	uint64 ms = fftime_to_msec(&sess_elapsed);
 
-	fflog("%8U msec  %8U MB  %8U MB/sec  %8u usec"
-		, (uint64)fftime_to_msec(&elapsed)
-		, p->rd_blocks * p->conf.block_size / (1024*1024)
+	fflog("%12U  %12U  %12u"
+		, p->last_offset / (1024*1024)
 		, FFINT_DIVSAFE((s->nblocks * p->conf.block_size / (1024*1024)) * 1000, ms)
 		, FFINT_DIVSAFE(s->avg_usec, s->nblocks)
 		);
@@ -156,7 +160,6 @@ static void on_sig(struct ffsig_info *i)
 int main(int argc, char **argv)
 {
 	int ec = 1;
-
 	g = dp_create();
 
 	if (conf_read(&g->conf, argc, argv))
@@ -164,9 +167,17 @@ int main(int argc, char **argv)
 
 	if (dp_prepare(g))
 		goto exit;
-	g->stats = (g->conf.row) ? stats_print_row : stats_print;
+	g->stats = (!g->conf.verbose) ? stats_print_row : stats_print;
+	if (!g->conf.verbose) {
+		fflog("%12s  %12s  %12s\n"
+			"%12s  %12s  %12s\n"
+			"%12s  %12s  %12s"
+			, "Offset", "Speed", "Latency"
+			, "(MB)", "(MBps)", "(usec)"
+			, "---", "---", "---");
+	}
 
-	static const int sigs[] = { SIGINT };
+	static const uint sigs[] = { SIGINT };
 	ffsig_subscribe(on_sig, sigs, FF_COUNT(sigs));
 
 	dp_run(g);
